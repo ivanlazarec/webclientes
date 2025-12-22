@@ -109,6 +109,7 @@ function fetch_pricing($mysqli) {
   }
   return [];
 }
+
 function calculate_pricing($pricing, $checkIn, $checkOut, $guests, $couponPercent) {
   $nights = (int) ceil((strtotime($checkOut) - strtotime($checkIn)) / (60 * 60 * 24));
   $nights = max($nights, 0);
@@ -130,7 +131,7 @@ function calculate_pricing($pricing, $checkIn, $checkOut, $guests, $couponPercen
   ];
 }
 
-function create_mp_preference($reservationId, $guestName, $guestLastName, $guestEmail, $depositAmount) {
+function create_mp_preference($reservationId, $guestName, $guestLastName, $guestEmail, $depositAmount, $returnBaseUrl) {
   if ($depositAmount <= 0) {
     return null;
   }
@@ -150,6 +151,11 @@ function create_mp_preference($reservationId, $guestName, $guestLastName, $guest
       'email' => $guestEmail
     ],
     'external_reference' => (string) $reservationId,
+    'back_urls' => [
+      'success' => $returnBaseUrl . '/gracias.php',
+      'failure' => $returnBaseUrl . '/gracias.php',
+      'pending' => $returnBaseUrl . '/gracias.php'
+    ],
     'auto_return' => 'approved'
   ];
 
@@ -176,6 +182,7 @@ function create_mp_preference($reservationId, $guestName, $guestLastName, $guest
 
   return null;
 }
+
 function fetch_coupons($mysqli) {
   $coupons = [];
   $result = $mysqli->query('SELECT * FROM cabana_coupons ORDER BY created_at DESC');
@@ -258,6 +265,7 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
     $guestDni = $input['guest_dni'] ?? '';
     $guestPhone = $input['guest_phone'] ?? '';
     $guestEmail = $input['guest_email'] ?? '';
+    $paymentMethod = $input['payment_method'] ?? 'pay';
     $stmt = $mysqli->prepare(
       'SELECT COUNT(*) as total FROM cabana_reservations WHERE NOT (check_out <= ? OR check_in >= ?)'
     );
@@ -306,13 +314,18 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
       $internalParts[] = 'Mayores: ' . ($adults ?? 0) . ' · Menores: ' . ($minors ?? 0);
     }
     if ($arrival !== '') {
-       $internalParts[] = "Hora estimada de llegada: {$arrival}";
+      $internalParts[] = "Hora estimada de llegada: {$arrival}";
     }
     if ($checkInTime !== '') {
       $internalParts[] = "Hora deseada de ingreso: {$checkInTime}";
     }
     if ($checkOutTime !== '') {
       $internalParts[] = "Hora deseada de salida: {$checkOutTime}";
+    }
+    if ($paymentMethod === 'hold') {
+      $internalParts[] = 'Modalidad: Pre-reserva, coordinar pago con el dueño.';
+    } else {
+      $internalParts[] = 'Modalidad: Pago online de seña.';
     }
     if ($notes !== '') {
       $internalParts[] = "Comentarios: {$notes}";
@@ -344,19 +357,28 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
     $reservationId = $mysqli->insert_id;
     $pricing = fetch_pricing($mysqli);
     $totals = calculate_pricing($pricing, $checkIn, $checkOut, $guests, $couponPercent);
-    $paymentUrl = create_mp_preference(
-      $reservationId,
-      $guestName,
-      $guestLastName,
-      $guestEmail ?: 'reservas@example.com',
-      $totals['deposit']
-    );
+    $paymentUrl = null;
+    if ($paymentMethod !== 'hold') {
+      $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https://' : 'http://';
+      $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+      $baseDir = rtrim(dirname($_SERVER['REQUEST_URI'] ?? ''), '/\\');
+      $returnBaseUrl = $protocol . $host . $baseDir;
+      $paymentUrl = create_mp_preference(
+        $reservationId,
+        $guestName,
+        $guestLastName,
+        $guestEmail ?: 'reservas@example.com',
+        $totals['deposit'],
+        $returnBaseUrl
+      );
+    }
     json_response([
       'ok' => true,
       'reservations' => fetch_reservations($mysqli),
       'coupons' => fetch_coupons($mysqli),
       'payment_url' => $paymentUrl,
-      'payment_amount' => $totals['deposit']
+      'payment_amount' => $totals['deposit'],
+      'reservation_id' => $reservationId
     ]);
   }
 
@@ -368,18 +390,20 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Reservas - Cabaña</title>
+  <title>Reserva - Cabaña</title>
   <style>
     :root {
-      --bg: #f8fafc;
+      --bg: #f4f7fb;
       --card: #ffffff;
-      --primary: #0f766e;
-      --primary-dark: #0b4f4a;
+      --primary: #2563eb;
+      --primary-dark: #1d4ed8;
       --text: #0f172a;
       --muted: #64748b;
       --border: #e2e8f0;
-      --shadow: 0 18px 40px rgba(15, 118, 110, 0.12);
-      --accent: #facc15;
+      --shadow: 0 22px 50px rgba(15, 23, 42, 0.12);
+      --accent: #f59e0b;
+      --success: #16a34a;
+      --danger: #dc2626;
     }
     * { box-sizing: border-box; }
     body {
@@ -389,21 +413,22 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
       color: var(--text);
     }
     header {
-      padding: 48px 24px 96px;
-      background: linear-gradient(135deg, #0f766e, #14b8a6);
+      padding: 54px 24px 120px;
+      background: radial-gradient(circle at top, #60a5fa 0%, #2563eb 55%, #1e40af 100%);
       color: #fff;
     }
     header h1 {
       margin: 0 0 12px;
-      font-size: 32px;
+      font-size: 34px;
     }
     header p {
       margin: 0;
       opacity: 0.9;
+      max-width: 560px;
     }
     main {
-      max-width: 1100px;
-      margin: -72px auto 64px;
+      max-width: 1120px;
+      margin: -92px auto 64px;
       padding: 0 24px;
       display: grid;
       gap: 24px;
@@ -411,11 +436,11 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
     .grid-2 {
       display: grid;
       gap: 24px;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
     }
     .card {
       background: var(--card);
-      border-radius: 18px;
+      border-radius: 20px;
       padding: 24px;
       box-shadow: var(--shadow);
       border: 1px solid var(--border);
@@ -428,29 +453,52 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      background: #ecfeff;
-      color: #0e7490;
+      background: rgba(255, 255, 255, 0.2);
+      color: #fff;
       padding: 6px 12px;
       border-radius: 999px;
       font-size: 12px;
     }
+    .stepper {
+      display: grid;
+      gap: 12px;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      margin-bottom: 18px;
+    }
+    .step {
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      font-weight: 600;
+      font-size: 13px;
+      color: #1e40af;
+    }
     form {
       display: grid;
-      gap: 16px;
+      gap: 18px;
     }
     label {
       display: block;
       font-size: 13px;
       font-weight: 600;
       margin-bottom: 6px;
+      color: var(--text);
     }
     input, select, textarea {
       width: 100%;
       padding: 12px 14px;
-      border-radius: 10px;
+      border-radius: 12px;
       border: 1px solid var(--border);
       font-family: inherit;
       font-size: 14px;
+      background: #f8fafc;
+    }
+    input:focus, textarea:focus {
+      outline: none;
+      border-color: #93c5fd;
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15);
+      background: #fff;
     }
     textarea { min-height: 90px; }
     .form-grid {
@@ -460,19 +508,24 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
     .form-grid.two {
       grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
     }
+    .section-title {
+      font-weight: 700;
+      font-size: 15px;
+      color: #1e293b;
+    }
     .summary {
-      background: #f0fdfa;
-      border-radius: 14px;
+      background: linear-gradient(135deg, #eff6ff, #fff);
+      border-radius: 16px;
       padding: 16px;
       display: grid;
       gap: 6px;
-      border: 1px solid #99f6e4;
+      border: 1px solid #bfdbfe;
     }
     .summary strong { font-size: 20px; }
     button {
       border: none;
-      padding: 12px 18px;
-      border-radius: 10px;
+      padding: 13px 20px;
+      border-radius: 12px;
       font-weight: 600;
       cursor: pointer;
       background: var(--primary);
@@ -480,6 +533,13 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
       transition: 0.2s ease;
     }
     button:hover { background: var(--primary-dark); }
+    button.secondary {
+      background: #e2e8f0;
+      color: #1e293b;
+    }
+    button.secondary:hover {
+      background: #cbd5f5;
+    }
     .calendar {
       display: grid;
       grid-template-columns: repeat(7, 1fr);
@@ -494,7 +554,7 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
     }
     .calendar .day {
       background: #f1f5f9;
-      border-radius: 10px;
+      border-radius: 12px;
       padding: 10px;
       min-height: 70px;
       position: relative;
@@ -515,21 +575,22 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
     }
     .payments {
       display: grid;
-      gap: 12px;
-      background: #fff7ed;
-      border-radius: 12px;
-      padding: 16px;
-      border: 1px solid #fed7aa;
+      gap: 14px;
+      background: #fef3c7;
+      border-radius: 16px;
+      padding: 18px;
+      border: 1px solid #fde68a;
+      color: #92400e;
     }
     .payments a {
       text-decoration: none;
-      color: #9a3412;
+      color: #b45309;
       font-weight: 600;
     }
     .availability {
       padding: 12px;
-      border-radius: 12px;
-      background: #ecfdf3;
+      border-radius: 14px;
+      background: #dcfce7;
       color: #15803d;
       font-weight: 600;
     }
@@ -537,8 +598,102 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
       background: #fee2e2;
       color: #b91c1c;
     }
+    .availability.pending {
+      background: #f1f5f9;
+      color: #475569;
+    }
+    .guest-step {
+      padding: 14px;
+      border-radius: 16px;
+      border: 1px dashed #cbd5f5;
+      background: #f8fafc;
+      display: none;
+    }
+    .guest-step.visible {
+      display: grid;
+      gap: 16px;
+    }
+    .time-grid {
+      display: grid;
+      gap: 16px;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    }
+    .time-card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      padding: 14px;
+      border-radius: 14px;
+      display: grid;
+      gap: 10px;
+    }
+    .time-header {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+    .time-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 12px;
+      background: #dbeafe;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+    }
+    .time-hint {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .modal-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.55);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      z-index: 50;
+    }
+    .modal-overlay.active {
+      display: flex;
+    }
+    .modal {
+      background: #fff;
+      border-radius: 18px;
+      padding: 24px;
+      max-width: 480px;
+      width: 100%;
+      box-shadow: 0 24px 60px rgba(15, 23, 42, 0.25);
+      display: grid;
+      gap: 16px;
+    }
+    .modal h3 {
+      margin: 0;
+    }
+    .modal-actions {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .modal-actions button {
+      flex: 1;
+    }
+    .contact-card {
+      display: grid;
+      gap: 10px;
+      background: #eff6ff;
+      border-radius: 16px;
+      padding: 16px;
+      border: 1px solid #bfdbfe;
+    }
+    .contact-card a {
+      color: #1d4ed8;
+      font-weight: 600;
+      text-decoration: none;
+    }
     @media (max-width: 720px) {
-      header { padding: 32px 16px 88px; }
+      header { padding: 36px 16px 100px; }
       main { padding: 0 16px; }
     }
   </style>
@@ -546,7 +701,7 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
 <body>
   <header>
     <h1>Reservá tu estadía</h1>
-    <p>Elegí tus fechas, revisá la disponibilidad y asegurá tu lugar con una seña.</p>
+    <p>Elegí fechas, revisá la disponibilidad y completá los datos para confirmar tu reserva o enviar una pre-reserva.</p>
   </header>
 
   <main>
@@ -557,8 +712,8 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
           <span class="badge">Calendario actualizado</span>
         </div>
         <div>
-          <button id="prevMonth">◀</button>
-          <button id="nextMonth">▶</button>
+          <button id="prevMonth" type="button">◀</button>
+          <button id="nextMonth" type="button">▶</button>
         </div>
       </div>
       <strong id="monthLabel"></strong>
@@ -568,6 +723,11 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
     <div class="grid-2">
       <section class="card">
         <h2>Solicitar reserva</h2>
+        <div class="stepper">
+          <div class="step">1. Fechas</div>
+          <div class="step">2. Cantidad de huéspedes</div>
+          <div class="step">3. Datos personales</div>
+        </div>
         <form id="bookingForm">
           <div class="form-grid two">
             <div>
@@ -579,21 +739,24 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
               <input type="date" id="checkOut" required />
             </div>
           </div>
-          <div class="form-grid two">
-            <div>
-              <label for="adults">Mayores de edad</label>
-              <input type="number" id="adults" min="1" max="4" value="2" required />
-            </div>
-            <div>
-              <label for="minors">Menores de edad</label>
-              <input type="number" id="minors" min="0" max="4" value="0" required />
-            </div>
-            <div>
-              <label for="coupon">Código de descuento</label>
-              <input type="text" id="coupon" placeholder="Opcional" />
+          <div class="availability pending" id="availabilityStatus">Seleccioná fechas para verificar disponibilidad.</div>
+          <div id="guestStep" class="guest-step">
+            <div class="section-title">¿Cuántos son?</div>
+            <div class="form-grid two">
+              <div>
+                <label for="adults">Mayores de edad</label>
+                <input type="number" id="adults" min="1" max="4" value="2" required />
+              </div>
+              <div>
+                <label for="minors">Menores de edad</label>
+                <input type="number" id="minors" min="0" max="4" value="0" required />
+              </div>
+              <div>
+                <label for="coupon">Código de descuento</label>
+                <input type="text" id="coupon" placeholder="Opcional" />
+              </div>
             </div>
           </div>
-          <div class="availability" id="availabilityStatus">Seleccioná fechas para verificar disponibilidad.</div>
           <div class="form-grid two">
             <div>
               <label for="firstName">Nombre</label>
@@ -619,18 +782,37 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
               <label for="email">Email (opcional)</label>
               <input type="email" id="email" />
             </div>
-            <div>
-              <label for="arrival">Hora estimada de llegada</label>
+          </div>
+          <div class="section-title">Horarios</div>
+          <div class="time-grid">
+            <div class="time-card">
+              <div class="time-header">
+                <span class="time-icon">🕓</span>
+                <div>
+                  <label for="arrival">Hora estimada de llegada</label>
+                  <div class="time-hint">Orientativa</div>
+                </div>
+              </div>
               <input type="time" id="arrival" />
             </div>
-          </div>
-          <div class="form-grid two">
-            <div>
-              <label for="checkInTime">Hora deseada de ingreso</label>
+            <div class="time-card">
+              <div class="time-header">
+                <span class="time-icon">🏡</span>
+                <div>
+                  <label for="checkInTime">Hora deseada de ingreso</label>
+                  <div class="time-hint">Check-in</div>
+                </div>
+              </div>
               <input type="time" id="checkInTime" required />
             </div>
-            <div>
-              <label for="checkOutTime">Hora deseada de salida</label>
+            <div class="time-card">
+              <div class="time-header">
+                <span class="time-icon">🚪</span>
+                <div>
+                  <label for="checkOutTime">Hora deseada de salida</label>
+                  <div class="time-hint">Check-out</div>
+                </div>
+              </div>
               <input type="time" id="checkOutTime" required />
             </div>
           </div>
@@ -642,29 +824,69 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
             <span>Seña requerida</span>
             <strong id="depositAmount">$0</strong>
           </div>
-          <button type="submit">Confirmar solicitud</button>
+          <button type="submit">Continuar</button>
         </form>
       </section>
 
       <section class="card">
-        <h2>Pago de seña</h2>
+        <h2>Pago y pre-reserva</h2>
         <div class="payments">
-          <p>Para reservar se requiere una seña según el porcentaje configurado. Una vez enviada la solicitud, coordinamos el pago.</p>
+          <p>Podés pagar la seña online para confirmar tu estadía o enviar una pre-reserva y coordinar el pago con el dueño.</p>
+          <p>La seña se calcula según el porcentaje configurado en el panel.</p>
         </div>
         <h2 style="margin-top: 24px;">Políticas y descuentos</h2>
         <div id="policyInfo" style="color: var(--muted);"></div>
+        <h2 style="margin-top: 24px;">Contacto rápido</h2>
+        <div class="contact-card">
+          <div><strong>Ubicación</strong></div>
+          <a href="https://maps.app.goo.gl/bC6DaDDZj2ko1ZrU7" target="_blank" rel="noopener">Ver en Google Maps</a>
+          <div><strong>WhatsApp</strong></div>
+          <a href="https://wa.me/5492494374144" target="_blank" rel="noopener">+54 9 249 437-4144</a>
+        </div>
       </section>
     </div>
   </main>
+
+  <div class="modal-overlay" id="messageModal">
+    <div class="modal">
+      <h3 id="messageTitle">Aviso</h3>
+      <div id="messageBody"></div>
+      <div class="modal-actions">
+        <button id="messageClose" type="button">Entendido</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="paymentModal">
+    <div class="modal">
+      <h3>¿Cómo querés continuar?</h3>
+      <div id="paymentSummary"></div>
+      <div class="modal-actions">
+        <button id="payNow" type="button">Pagar seña ahora</button>
+        <button id="holdReservation" class="secondary" type="button">Enviar pre-reserva</button>
+      </div>
+    </div>
+  </div>
 
   <script>
     const calendarEl = document.getElementById('calendar');
     const monthLabel = document.getElementById('monthLabel');
     const availabilityStatus = document.getElementById('availabilityStatus');
+    const guestStep = document.getElementById('guestStep');
 
     const totalAmountEl = document.getElementById('totalAmount');
     const depositAmountEl = document.getElementById('depositAmount');
     const policyInfo = document.getElementById('policyInfo');
+
+    const messageModal = document.getElementById('messageModal');
+    const messageTitle = document.getElementById('messageTitle');
+    const messageBody = document.getElementById('messageBody');
+    const messageClose = document.getElementById('messageClose');
+
+    const paymentModal = document.getElementById('paymentModal');
+    const paymentSummary = document.getElementById('paymentSummary');
+    const payNow = document.getElementById('payNow');
+    const holdReservation = document.getElementById('holdReservation');
 
     let currentDate = new Date();
     let state = {
@@ -685,7 +907,7 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
       new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 }).format(value || 0);
 
     const apiGet = async (action) => {
-      const response = await fetch(`reservas.php?action=${action}`, { headers: { 'Accept': 'application/json' } });
+      const response = await fetch(`reserva.php?action=${action}`, { headers: { 'Accept': 'application/json' } });
       const data = await response.json();
       if (!response.ok || !data.ok) {
         throw new Error(data.message || 'No se pudo cargar la información.');
@@ -694,7 +916,7 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
     };
 
     const apiPost = async (action, payload) => {
-      const response = await fetch(`reservas.php?action=${action}`, {
+      const response = await fetch(`reserva.php?action=${action}` , {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
         body: JSON.stringify(payload)
@@ -705,6 +927,38 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
       }
       return data;
     };
+
+    const showMessage = ({ title, message }) => {
+      messageTitle.textContent = title;
+      messageBody.innerHTML = message;
+      messageModal.classList.add('active');
+    };
+
+    const closeMessage = () => {
+      messageModal.classList.remove('active');
+    };
+
+    const askPaymentChoice = (summaryHtml) => new Promise((resolve) => {
+      paymentSummary.innerHTML = summaryHtml;
+      paymentModal.classList.add('active');
+      const cleanup = () => {
+        paymentModal.classList.remove('active');
+        payNow.removeEventListener('click', onPay);
+        holdReservation.removeEventListener('click', onHold);
+      };
+      const onPay = () => {
+        cleanup();
+        resolve('pay');
+      };
+      const onHold = () => {
+        cleanup();
+        resolve('hold');
+      };
+      payNow.addEventListener('click', onPay);
+      holdReservation.addEventListener('click', onHold);
+    });
+
+    messageClose.addEventListener('click', closeMessage);
 
     const syncState = (data) => {
       if (data.pricing) {
@@ -809,7 +1063,8 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
         <p>${pricing.notes ? pricing.notes : 'Podés consultar políticas adicionales por WhatsApp.'}</p>
       `;
     };
-const getGuestTotals = () => {
+
+    const getGuestTotals = () => {
       const adults = Number(document.getElementById('adults').value || 0);
       const minors = Number(document.getElementById('minors').value || 0);
       return { adults, minors, total: adults + minors };
@@ -820,23 +1075,32 @@ const getGuestTotals = () => {
       const checkOut = document.getElementById('checkOut').value;
       const guests = getGuestTotals();
       const coupon = document.getElementById('coupon').value.trim();
-      if (!checkIn || !checkOut || !guests.total) {
+      if (!checkIn || !checkOut) {
         availabilityStatus.textContent = 'Seleccioná fechas para verificar disponibilidad.';
         availabilityStatus.classList.remove('unavailable');
+        availabilityStatus.classList.add('pending');
+        guestStep.classList.remove('visible');
         totalAmountEl.textContent = formatCurrency(0);
         depositAmountEl.textContent = formatCurrency(0);
         return;
       }
-       if (guests.total > 4) {
+      const available = isAvailable(checkIn, checkOut);
+      availabilityStatus.textContent = available ? '¡Fechas disponibles! Ahora indicá cuántos son.' : 'No hay disponibilidad para esas fechas.';
+      availabilityStatus.classList.toggle('unavailable', !available);
+      availabilityStatus.classList.toggle('pending', false);
+      guestStep.classList.toggle('visible', available);
+      if (!available) {
+        totalAmountEl.textContent = formatCurrency(0);
+        depositAmountEl.textContent = formatCurrency(0);
+        return;
+      }
+      if (guests.total > 4) {
         availabilityStatus.textContent = 'El máximo permitido es 4 personas en total.';
         availabilityStatus.classList.add('unavailable');
         totalAmountEl.textContent = formatCurrency(0);
         depositAmountEl.textContent = formatCurrency(0);
         return;
       }
-      const available = isAvailable(checkIn, checkOut);
-      availabilityStatus.textContent = available ? '¡Fechas disponibles!' : 'No hay disponibilidad para esas fechas.';
-      availabilityStatus.classList.toggle('unavailable', !available);
       const pricing = calculatePricing(checkIn, checkOut, guests.total, coupon);
       totalAmountEl.textContent = formatCurrency(pricing.total);
       depositAmountEl.textContent = formatCurrency(pricing.deposit);
@@ -861,14 +1125,27 @@ const getGuestTotals = () => {
       const checkIn = document.getElementById('checkIn').value;
       const checkOut = document.getElementById('checkOut').value;
       if (!isAvailable(checkIn, checkOut)) {
-        alert('Las fechas seleccionadas no están disponibles.');
+        showMessage({
+          title: 'Sin disponibilidad',
+          message: 'Las fechas seleccionadas no están disponibles. Probá otras fechas.'
+        });
         return;
       }
       const guests = getGuestTotals();
       if (guests.total < 1 || guests.total > 4) {
-        alert('La reserva admite hasta 4 personas en total.');
+        showMessage({
+          title: 'Cantidad inválida',
+          message: 'La reserva admite hasta 4 personas en total.'
+        });
         return;
       }
+      const summaryHtml = `
+        <p><strong>Fecha:</strong> ${checkIn} al ${checkOut}</p>
+        <p><strong>Huéspedes:</strong> ${guests.total}</p>
+        <p><strong>Total estimado:</strong> ${totalAmountEl.textContent}</p>
+        <p><strong>Seña:</strong> ${depositAmountEl.textContent}</p>
+      `;
+      const choice = await askPaymentChoice(summaryHtml);
       const payload = {
         check_in: checkIn,
         check_out: checkOut,
@@ -884,22 +1161,33 @@ const getGuestTotals = () => {
         arrival: document.getElementById('arrival').value,
         check_in_time: document.getElementById('checkInTime').value,
         check_out_time: document.getElementById('checkOutTime').value,
-        notes: document.getElementById('notes').value.trim()
+        notes: document.getElementById('notes').value.trim(),
+        payment_method: choice
       };
       try {
         const data = await apiPost('add_public_reservation', payload);
         syncState(data);
-        if (data.payment_url) {
+        if (choice === 'pay' && data.payment_url) {
           window.location.href = data.payment_url;
           return;
         }
-        alert('¡Solicitud enviada! En breve te contactaremos para completar el pago de la seña.');
+        showMessage({
+          title: 'Pre-reserva enviada',
+          message: `
+            <p>¡Listo! Recibimos tu pre-reserva. Te contactaremos para coordinar el pago.</p>
+            <p>Si querés acelerar el proceso, escribinos por WhatsApp:</p>
+            <p><a href="https://wa.me/5492494374144" target="_blank" rel="noopener">+54 9 249 437-4144</a></p>
+          `
+        });
         event.target.reset();
         renderCalendar();
         updatePolicy();
         updateAvailability();
       } catch (error) {
-        alert(error.message);
+        showMessage({
+          title: 'Ups, algo salió mal',
+          message: error.message
+        });
       }
     });
 
@@ -911,7 +1199,10 @@ const getGuestTotals = () => {
         updatePolicy();
         updateAvailability();
       } catch (error) {
-        alert(error.message);
+        showMessage({
+          title: 'Error de carga',
+          message: error.message
+        });
       }
     };
 
