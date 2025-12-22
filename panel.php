@@ -7,15 +7,6 @@ $dbConfig = [
   'charset' => 'utf8'
 ];
 
-$defaultPricing = [
-  'price_per_person' => 15000,
-  'min_nights' => 1,
-  'deposit_percent' => 30,
-  'extra_guest' => 0,
-  'weekly_discount' => 10,
-  'monthly_discount' => 20,
-  'notes' => ''
-];
 
 function db_connect($config) {
   $mysqli = mysqli_connect($config['host'], $config['user'], $config['pass'], $config['name']);
@@ -84,7 +75,7 @@ function json_response($payload, $status = 200) {
   exit;
 }
 
-function fetch_pricing($mysqli, $defaultPricing) {
+function fetch_pricing($mysqli) {
   $result = $mysqli->query('SELECT * FROM cabana_pricing WHERE id = 1 LIMIT 1');
   if ($result && $row = $result->fetch_assoc()) {
     return [
@@ -97,7 +88,20 @@ function fetch_pricing($mysqli, $defaultPricing) {
       'notes' => $row['notes'] ?? ''
     ];
   }
-  return $defaultPricing;
+  $mysqli->query('INSERT IGNORE INTO cabana_pricing (id) VALUES (1)');
+  $result = $mysqli->query('SELECT * FROM cabana_pricing WHERE id = 1 LIMIT 1');
+  if ($result && $row = $result->fetch_assoc()) {
+    return [
+      'price_per_person' => (float) $row['price_per_person'],
+      'min_nights' => (int) $row['min_nights'],
+      'deposit_percent' => (int) $row['deposit_percent'],
+      'extra_guest' => (float) $row['extra_guest'],
+      'weekly_discount' => (int) $row['weekly_discount'],
+      'monthly_discount' => (int) $row['monthly_discount'],
+      'notes' => $row['notes'] ?? ''
+    ];
+  }
+  return [];
 }
 
 function fetch_coupons($mysqli) {
@@ -162,7 +166,7 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
   if ($action === 'bootstrap') {
     json_response([
       'ok' => true,
-      'pricing' => fetch_pricing($mysqli, $defaultPricing),
+      'pricing' => fetch_pricing($mysqli),
       'coupons' => fetch_coupons($mysqli),
       'reservations' => fetch_reservations($mysqli)
     ]);
@@ -194,7 +198,7 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
     );
     $stmt->execute();
     $stmt->close();
-    json_response(['ok' => true, 'pricing' => fetch_pricing($mysqli, $defaultPricing)]);
+    json_response(['ok' => true, 'pricing' => fetch_pricing($mysqli)]);
   }
 
   if ($action === 'add_coupon') {
@@ -265,7 +269,50 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
     }
     json_response(['ok' => true, 'reservations' => fetch_reservations($mysqli)]);
   }
-
+if ($action === 'update_reservation') {
+    $reservationId = (int) ($input['id'] ?? 0);
+    $checkIn = $input['check_in'] ?? '';
+    $checkOut = $input['check_out'] ?? '';
+    $guests = $input['guests'] ?? 0;
+    $status = $input['status'] ?? 'pendiente';
+    $guestName = $input['guest_name'] ?? '';
+    $guestLastName = $input['guest_last_name'] ?? '';
+    $guestDni = $input['guest_dni'] ?? '';
+    $guestPhone = $input['guest_phone'] ?? '';
+    $guestEmail = $input['guest_email'] ?? '';
+    $depositPaid = $input['deposit_paid'] ?? 'no';
+    $internalNotes = $input['internal_notes'] ?? '';
+    $couponCode = $input['coupon_code'] ?? '';
+    $stmt = $mysqli->prepare(
+      'UPDATE cabana_reservations
+       SET check_in = ?, check_out = ?, guests = ?, status = ?, guest_name = ?, guest_last_name = ?, guest_dni = ?, guest_phone = ?, guest_email = ?, deposit_paid = ?, internal_notes = ?, coupon_code = ?
+       WHERE id = ?'
+    );
+    $guestEmail = $guestEmail ?: null;
+    $couponCode = $couponCode ?: null;
+    $stmt->bind_param(
+      'ssisssssssssi',
+      $checkIn,
+      $checkOut,
+      $guests,
+      $status,
+      $guestName,
+      $guestLastName,
+      $guestDni,
+      $guestPhone,
+      $guestEmail,
+      $depositPaid,
+      $internalNotes,
+      $couponCode,
+      $reservationId
+    );
+    $ok = $stmt->execute();
+    $stmt->close();
+    if (!$ok) {
+      json_response(['ok' => false, 'message' => 'No se pudo actualizar la reserva.'], 400);
+    }
+    json_response(['ok' => true, 'reservations' => fetch_reservations($mysqli)]);
+  }
   if ($action === 'delete_reservation') {
     $stmt = $mysqli->prepare('DELETE FROM cabana_reservations WHERE id = ?');
     $reservationId = (int) ($input['id'] ?? 0);
@@ -642,7 +689,16 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
         </div>
         <div class="reservation-list" id="reservationList"></div>
       </section>
-
+<section class="card" draggable="true" data-panel="pending">
+        <div class="card-header">
+          <div>
+            <h2>Pendientes de pago</h2>
+            <p>Reservas sin seña para contactar o actualizar el cobro.</p>
+          </div>
+          <span class="drag-handle">⠿ Mover</span>
+        </div>
+        <div class="reservation-list" id="pendingReservationList"></div>
+      </section>
       <section class="card" draggable="true" data-panel="pricing">
         <div class="card-header">
           <div>
@@ -723,7 +779,7 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
   <div class="modal" id="reservationModal">
     <div class="modal-content">
       <div class="flex-between">
-        <h2>Nueva reserva</h2>
+        <h2 id="reservationModalTitle">Nueva reserva</h2>
         <button class="ghost" id="closeModal">Cerrar</button>
       </div>
       <form id="reservationForm" class="form-grid">
@@ -796,7 +852,7 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
             <p style="margin: 4px 0 0; font-size: 12px; color: var(--muted);">Seña sugerida</p>
           </div>
         </div>
-        <button type="submit">Guardar reserva</button>
+        <button type="submit" id="reservationSubmit">Guardar reserva</button>
       </form>
     </div>
   </div>
@@ -805,6 +861,7 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
     const calendarEl = document.getElementById('calendar');
     const monthLabel = document.getElementById('monthLabel');
     const reservationList = document.getElementById('reservationList');
+    const pendingReservationList = document.getElementById('pendingReservationList');
     const occupancyTag = document.getElementById('occupancyTag');
 
     const pricingForm = document.getElementById('pricingForm');
@@ -815,19 +872,22 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
     const openModalBtn = document.getElementById('openModal');
     const closeModalBtn = document.getElementById('closeModal');
     const reservationForm = document.getElementById('reservationForm');
+    const reservationModalTitle = document.getElementById('reservationModalTitle');
+    const reservationSubmit = document.getElementById('reservationSubmit');
 
     const totalAmountEl = document.getElementById('totalAmount');
     const depositAmountEl = document.getElementById('depositAmount');
 
+    let editingReservationId = null;
     let currentDate = new Date();
     let state = {
       pricing: {
-        pricePerPerson: 15000,
+        pricePerPerson: null,
         minNights: 1,
-        depositPercent: 30,
+        depositPercent: null,
         extraGuest: 0,
-        weeklyDiscount: 10,
-        monthlyDiscount: 20,
+        weeklyDiscount: null,
+        monthlyDiscount: null,
         notes: ''
       },
       coupons: [],
@@ -972,6 +1032,32 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
         reservationList.appendChild(item);
       });
     };
+const renderPendingReservations = () => {
+      const pendingReservations = getReservations()
+        .filter((res) => res.depositPaid === 'no')
+        .sort((a, b) => new Date(a.checkIn) - new Date(b.checkIn));
+      pendingReservationList.innerHTML = '';
+      if (!pendingReservations.length) {
+        pendingReservationList.innerHTML = '<p style="color: var(--muted);">No hay reservas pendientes de pago.</p>';
+        return;
+      }
+      pendingReservations.forEach((res) => {
+        const item = document.createElement('div');
+        item.className = 'reservation-item';
+        const emailLabel = res.guestEmail ? res.guestEmail : 'Sin email';
+        item.innerHTML = `
+          <div>
+            <h4>${res.guestName} ${res.guestLastName}</h4>
+            <p>${res.checkIn} → ${res.checkOut} · ${res.guests} personas</p>
+            <p>Estado: ${res.status} · Cel: ${res.guestPhone}</p>
+            <p>Email: ${emailLabel} · DNI: ${res.guestDni}</p>
+          </div>
+          <button class="secondary" data-id="${res.id}">Editar</button>
+        `;
+        item.querySelector('button').addEventListener('click', () => openReservationModal(res));
+        pendingReservationList.appendChild(item);
+      });
+    };
 
     const renderCoupons = () => {
       const coupons = state.coupons;
@@ -1002,6 +1088,7 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
         syncState(data);
         renderCalendar();
         renderReservations();
+        renderPendingReservations();
       } catch (error) {
         alert(error.message);
       }
@@ -1041,7 +1128,31 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
       totalAmountEl.textContent = formatCurrency(total);
       depositAmountEl.textContent = formatCurrency(deposit);
     };
-
+const openReservationModal = (reservation = null) => {
+      if (reservation) {
+        editingReservationId = reservation.id;
+        document.getElementById('checkIn').value = reservation.checkIn;
+        document.getElementById('checkOut').value = reservation.checkOut;
+        document.getElementById('guests').value = reservation.guests;
+        document.getElementById('status').value = reservation.status;
+        document.getElementById('guestName').value = reservation.guestName;
+        document.getElementById('guestLastName').value = reservation.guestLastName;
+        document.getElementById('guestDni').value = reservation.guestDni;
+        document.getElementById('guestPhone').value = reservation.guestPhone;
+        document.getElementById('guestEmail').value = reservation.guestEmail || '';
+        document.getElementById('depositPaid').value = reservation.depositPaid;
+        document.getElementById('internalNotes').value = reservation.internalNotes || '';
+        reservationModalTitle.textContent = 'Editar reserva';
+        reservationSubmit.textContent = 'Guardar cambios';
+      } else {
+        editingReservationId = null;
+        reservationForm.reset();
+        reservationModalTitle.textContent = 'Nueva reserva';
+        reservationSubmit.textContent = 'Guardar reserva';
+      }
+      updateTotals();
+      modal.classList.add('active');
+    };
     pricingForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const pricing = {
@@ -1096,12 +1207,18 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
         internal_notes: document.getElementById('internalNotes').value.trim()
       };
       try {
-        const data = await apiPost('add_reservation', newReservation);
+        const action = editingReservationId ? 'update_reservation' : 'add_reservation';
+        if (editingReservationId) {
+          newReservation.id = editingReservationId;
+        }
+        const data = await apiPost(action, newReservation);
         syncState(data);
         reservationForm.reset();
         modal.classList.remove('active');
+        editingReservationId = null;
         renderCalendar();
         renderReservations();
+        renderPendingReservations();
       } catch (error) {
         alert(error.message);
       }
@@ -1117,9 +1234,11 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
       renderCalendar();
     });
 
-    openModalBtn.addEventListener('click', () => modal.classList.add('active'));
-    closeModalBtn.addEventListener('click', () => modal.classList.remove('active'));
-
+    openModalBtn.addEventListener('click', () => openReservationModal());
+    closeModalBtn.addEventListener('click', () => {
+      modal.classList.remove('active');
+      editingReservationId = null;
+    });
     ['checkIn', 'checkOut', 'guests'].forEach((id) => {
       document.getElementById(id).addEventListener('input', updateTotals);
     });
@@ -1131,6 +1250,7 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
         fillPricingForm();
         renderCalendar();
         renderReservations();
+        renderPendingReservations();
         renderCoupons();
         updateTotals();
         restorePanelOrder();

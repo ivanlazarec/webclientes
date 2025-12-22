@@ -7,16 +7,6 @@ $dbConfig = [
   'charset' => 'utf8'
 ];
 
-$defaultPricing = [
-  'price_per_person' => 15000,
-  'min_nights' => 1,
-  'deposit_percent' => 30,
-  'extra_guest' => 0,
-  'weekly_discount' => 10,
-  'monthly_discount' => 20,
-  'notes' => ''
-];
-
 function db_connect($config) {
   $mysqli = mysqli_connect($config['host'], $config['user'], $config['pass'], $config['name']);
   if (!$mysqli) {
@@ -84,7 +74,7 @@ function json_response($payload, $status = 200) {
   exit;
 }
 
-function fetch_pricing($mysqli, $defaultPricing) {
+function fetch_pricing($mysqli) {
   $result = $mysqli->query('SELECT * FROM cabana_pricing WHERE id = 1 LIMIT 1');
   if ($result && $row = $result->fetch_assoc()) {
     return [
@@ -97,7 +87,20 @@ function fetch_pricing($mysqli, $defaultPricing) {
       'notes' => $row['notes'] ?? ''
     ];
   }
-  return $defaultPricing;
+  $mysqli->query('INSERT IGNORE INTO cabana_pricing (id) VALUES (1)');
+  $result = $mysqli->query('SELECT * FROM cabana_pricing WHERE id = 1 LIMIT 1');
+  if ($result && $row = $result->fetch_assoc()) {
+    return [
+      'price_per_person' => (float) $row['price_per_person'],
+      'min_nights' => (int) $row['min_nights'],
+      'deposit_percent' => (int) $row['deposit_percent'],
+      'extra_guest' => (float) $row['extra_guest'],
+      'weekly_discount' => (int) $row['weekly_discount'],
+      'monthly_discount' => (int) $row['monthly_discount'],
+      'notes' => $row['notes'] ?? ''
+    ];
+  }
+  return [];
 }
 
 function fetch_coupons($mysqli) {
@@ -162,7 +165,7 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
   if ($action === 'bootstrap') {
     json_response([
       'ok' => true,
-      'pricing' => fetch_pricing($mysqli, $defaultPricing),
+      'pricing' => fetch_pricing($mysqli),
       'coupons' => fetch_coupons($mysqli),
       'reservations' => fetch_reservations($mysqli)
     ]);
@@ -577,12 +580,12 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
     let currentDate = new Date();
     let state = {
       pricing: {
-        pricePerPerson: 15000,
+        pricePerPerson: null,
         minNights: 1,
-        depositPercent: 30,
+        depositPercent: null,
         extraGuest: 0,
-        weeklyDiscount: 10,
-        monthlyDiscount: 20,
+        weeklyDiscount: null,
+        monthlyDiscount: null,
         notes: ''
       },
       coupons: [],
