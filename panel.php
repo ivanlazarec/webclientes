@@ -71,6 +71,9 @@ function ensure_tables($mysqli) {
 function json_response($payload, $status = 200) {
   http_response_code($status);
   header('Content-Type: application/json; charset=utf-8');
+  header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+  header('Pragma: no-cache');
+  header('Expires: 0');
   echo json_encode($payload);
   exit;
 }
@@ -330,6 +333,9 @@ if ($action === 'update_reservation') {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
   <title>Panel de Dueño - Gestión de Reservas</title>
   <style>
     :root {
@@ -896,10 +902,26 @@ if ($action === 'update_reservation') {
 
     const formatCurrency = (value) =>
       new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 }).format(value || 0);
+      
+      const parseJsonResponse = async (response) => {
+      const text = await response.text();
+      if (!text.trim()) {
+        throw new Error('Respuesta vacía del servidor.');
+      }
+      try {
+        return JSON.parse(text);
+      } catch (error) {
+        throw new Error(`Respuesta inválida del servidor: ${text.slice(0, 200)}`);
+      }
+    };
+
 
     const apiGet = async (action) => {
-      const response = await fetch(`panel.php?action=${action}`, { headers: { 'Accept': 'application/json' } });
-      const data = await response.json();
+      const response = await fetch(`panel.php?action=${action}`, {
+        headers: { 'Accept': 'application/json' },
+        cache: 'no-store'
+      });
+      const data = await parseJsonResponse(response);
       if (!response.ok || !data.ok) {
         throw new Error(data.message || 'No se pudo cargar la información.');
       }
@@ -910,9 +932,10 @@ if ($action === 'update_reservation') {
       const response = await fetch(`panel.php?action=${action}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        cache: 'no-store',
         body: JSON.stringify(payload)
       });
-      const data = await response.json();
+      const data = await parseJsonResponse(response);
       if (!response.ok || !data.ok) {
         throw new Error(data.message || 'No se pudo guardar la información.');
       }
