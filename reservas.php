@@ -6,6 +6,13 @@ $dbConfig = [
   'pass' => '1NNNYipmXc',
   'charset' => 'utf8'
 ];
+if (!defined('MERCADOPAGO_PUBLIC_KEY')) {
+  define('MERCADOPAGO_PUBLIC_KEY', 'APP_USR-a887028f-adb2-4729-855d-fbdec882fc1b');
+}
+
+if (!defined('MERCADOPAGO_ACCESS_TOKEN')) {
+  define('MERCADOPAGO_ACCESS_TOKEN', 'APP_USR-3853830053709372-122216-68ece80dcbc1e1d6339120312e68bdbe-244093336');
+}
 
 function db_connect($config) {
   $mysqli = mysqli_connect($config['host'], $config['user'], $config['pass'], $config['name']);
@@ -102,7 +109,73 @@ function fetch_pricing($mysqli) {
   }
   return [];
 }
+function calculate_pricing($pricing, $checkIn, $checkOut, $guests, $couponPercent) {
+  $nights = (int) ceil((strtotime($checkOut) - strtotime($checkIn)) / (60 * 60 * 24));
+  $nights = max($nights, 0);
+  $base = $nights * $guests * (float) ($pricing['price_per_person'] ?? 0);
+  $discount = 0;
+  if ($nights >= 30) {
+    $discount = (int) ($pricing['monthly_discount'] ?? 0);
+  } elseif ($nights >= 7) {
+    $discount = (int) ($pricing['weekly_discount'] ?? 0);
+  }
+  $total = $base * (1 - $discount / 100);
+  if ($couponPercent > 0) {
+    $total *= 1 - $couponPercent / 100;
+  }
+  $deposit = $total * ((int) ($pricing['deposit_percent'] ?? 0)) / 100;
+  return [
+    'total' => max($total, 0),
+    'deposit' => max($deposit, 0)
+  ];
+}
 
+function create_mp_preference($reservationId, $guestName, $guestLastName, $guestEmail, $depositAmount) {
+  if ($depositAmount <= 0) {
+    return null;
+  }
+
+  $payload = [
+    'items' => [
+      [
+        'title' => 'Seña de reserva',
+        'quantity' => 1,
+        'currency_id' => 'ARS',
+        'unit_price' => round($depositAmount, 2)
+      ]
+    ],
+    'payer' => [
+      'name' => $guestName,
+      'surname' => $guestLastName,
+      'email' => $guestEmail
+    ],
+    'external_reference' => (string) $reservationId,
+    'auto_return' => 'approved'
+  ];
+
+  $ch = curl_init('https://api.mercadopago.com/checkout/preferences');
+  curl_setopt_array($ch, [
+    CURLOPT_RETURNTRANSFER => true,
+    CURLOPT_POST => true,
+    CURLOPT_HTTPHEADER => [
+      'Content-Type: application/json',
+      'Authorization: Bearer ' . MERCADOPAGO_ACCESS_TOKEN
+    ],
+    CURLOPT_POSTFIELDS => json_encode($payload)
+  ]);
+  $response = curl_exec($ch);
+  $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+  curl_close($ch);
+
+  if ($status >= 200 && $status < 300 && $response) {
+    $data = json_decode($response, true);
+    if (is_array($data) && isset($data['init_point'])) {
+      return $data['init_point'];
+    }
+  }
+
+  return null;
+}
 function fetch_coupons($mysqli) {
   $coupons = [];
   $result = $mysqli->query('SELECT * FROM cabana_coupons ORDER BY created_at DESC');
@@ -199,8 +272,9 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
 
     $couponCode = strtoupper(trim($input['coupon_code'] ?? ''));
     $validCouponCode = null;
+    $couponPercent = 0;
     if ($couponCode !== '') {
-      $stmt = $mysqli->prepare('SELECT id, usage_limit, uses, expires FROM cabana_coupons WHERE code = ? LIMIT 1');
+      $stmt = $mysqli->prepare('SELECT id, usage_limit, uses, expires, percent FROM cabana_coupons WHERE code = ? LIMIT 1');
       $stmt->bind_param('s', $couponCode);
       $stmt->execute();
       $result = $stmt->get_result();
@@ -210,6 +284,7 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
         $canUse = ($coupon['usage_limit'] === 0) || ($coupon['uses'] < $coupon['usage_limit']);
         if ($notExpired && $canUse) {
           $validCouponCode = $couponCode;
+          $couponPercent = (int) $coupon['percent'];
           $update = $mysqli->prepare('UPDATE cabana_coupons SET uses = uses + 1 WHERE id = ?');
           $update->bind_param('i', $coupon['id']);
           $update->execute();
@@ -266,7 +341,23 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
     if (!$ok) {
       json_response(['ok' => false, 'message' => 'No se pudo guardar la solicitud.'], 400);
     }
-    json_response(['ok' => true, 'reservations' => fetch_reservations($mysqli), 'coupons' => fetch_coupons($mysqli)]);
+    $reservationId = $mysqli->insert_id;
+    $pricing = fetch_pricing($mysqli);
+    $totals = calculate_pricing($pricing, $checkIn, $checkOut, $guests, $couponPercent);
+    $paymentUrl = create_mp_preference(
+      $reservationId,
+      $guestName,
+      $guestLastName,
+      $guestEmail ?: 'reservas@example.com',
+      $totals['deposit']
+    );
+    json_response([
+      'ok' => true,
+      'reservations' => fetch_reservations($mysqli),
+      'coupons' => fetch_coupons($mysqli),
+      'payment_url' => $paymentUrl,
+      'payment_amount' => $totals['deposit']
+    ]);
   }
 
   json_response(['ok' => false, 'message' => 'Acción no válida.'], 400);
@@ -559,8 +650,6 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
         <h2>Pago de seña</h2>
         <div class="payments">
           <p>Para reservar se requiere una seña según el porcentaje configurado. Una vez enviada la solicitud, coordinamos el pago.</p>
-          <p><strong>Mercado Pago</strong> · Integración lista para conectar con tu link de pago o checkout.</p>
-          <a href="#" id="mpLink">Configurar link de Mercado Pago</a>
         </div>
         <h2 style="margin-top: 24px;">Políticas y descuentos</h2>
         <div id="policyInfo" style="color: var(--muted);"></div>
@@ -800,6 +889,10 @@ const getGuestTotals = () => {
       try {
         const data = await apiPost('add_public_reservation', payload);
         syncState(data);
+        if (data.payment_url) {
+          window.location.href = data.payment_url;
+          return;
+        }
         alert('¡Solicitud enviada! En breve te contactaremos para completar el pago de la seña.');
         event.target.reset();
         renderCalendar();
