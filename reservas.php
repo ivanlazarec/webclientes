@@ -171,7 +171,12 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
   if ($action === 'add_public_reservation') {
     $checkIn = $input['check_in'] ?? '';
     $checkOut = $input['check_out'] ?? '';
-    $guests = $input['guests'] ?? 0;
+    $guests = (int) ($input['guests'] ?? 0);
+    $adults = isset($input['adults']) ? (int) $input['adults'] : null;
+    $minors = isset($input['minors']) ? (int) $input['minors'] : null;
+    if ($adults !== null || $minors !== null) {
+      $guests = max(($adults ?? 0) + ($minors ?? 0), 0);
+    }
     $guestName = $input['guest_name'] ?? '';
     $guestLastName = $input['guest_last_name'] ?? '';
     $guestDni = $input['guest_dni'] ?? '';
@@ -210,17 +215,31 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
       }
       $stmt->close();
     }
+    if ($guests < 1 || $guests > 4) {
+      json_response(['ok' => false, 'message' => 'La reserva admite hasta 4 personas en total.'], 400);
+    }
 
     $notes = trim($input['notes'] ?? '');
     $arrival = trim($input['arrival'] ?? '');
-    $internalNotes = '';
+    $checkInTime = trim($input['check_in_time'] ?? '');
+    $checkOutTime = trim($input['check_out_time'] ?? '');
+    $internalParts = [];
+    if ($adults !== null || $minors !== null) {
+      $internalParts[] = 'Mayores: ' . ($adults ?? 0) . ' · Menores: ' . ($minors ?? 0);
+    }
     if ($arrival !== '') {
-      $internalNotes = "Hora estimada de llegada: {$arrival}";
+       $internalParts[] = "Hora estimada de llegada: {$arrival}";
+    }
+    if ($checkInTime !== '') {
+      $internalParts[] = "Hora deseada de ingreso: {$checkInTime}";
+    }
+    if ($checkOutTime !== '') {
+      $internalParts[] = "Hora deseada de salida: {$checkOutTime}";
     }
     if ($notes !== '') {
-      $internalNotes .= ($internalNotes ? " · " : '') . "Comentarios: {$notes}";
+      $internalParts[] = "Comentarios: {$notes}";
     }
-
+    $internalNotes = implode(' · ', $internalParts);
     $stmt = $mysqli->prepare(
       'INSERT INTO cabana_reservations (check_in, check_out, guests, status, guest_name, guest_last_name, guest_dni, guest_phone, guest_email, deposit_paid, internal_notes, coupon_code, source)
        VALUES (?, ?, ?, "pendiente", ?, ?, ?, ?, ?, "no", ?, ?, "public")'
@@ -468,8 +487,12 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
           </div>
           <div class="form-grid two">
             <div>
-              <label for="guests">Cantidad de personas</label>
-              <input type="number" id="guests" min="1" value="2" required />
+              <label for="adults">Mayores de edad</label>
+              <input type="number" id="adults" min="1" max="4" value="2" required />
+            </div>
+            <div>
+              <label for="minors">Menores de edad</label>
+              <input type="number" id="minors" min="0" max="4" value="0" required />
             </div>
             <div>
               <label for="coupon">Código de descuento</label>
@@ -505,6 +528,16 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
             <div>
               <label for="arrival">Hora estimada de llegada</label>
               <input type="time" id="arrival" />
+            </div>
+          </div>
+          <div class="form-grid two">
+            <div>
+              <label for="checkInTime">Hora deseada de ingreso</label>
+              <input type="time" id="checkInTime" required />
+            </div>
+            <div>
+              <label for="checkOutTime">Hora deseada de salida</label>
+              <input type="time" id="checkOutTime" required />
             </div>
           </div>
           <label for="notes">Comentarios</label>
@@ -684,15 +717,27 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
         <p>${pricing.notes ? pricing.notes : 'Podés consultar políticas adicionales por WhatsApp.'}</p>
       `;
     };
+const getGuestTotals = () => {
+      const adults = Number(document.getElementById('adults').value || 0);
+      const minors = Number(document.getElementById('minors').value || 0);
+      return { adults, minors, total: adults + minors };
+    };
 
     const updateAvailability = () => {
       const checkIn = document.getElementById('checkIn').value;
       const checkOut = document.getElementById('checkOut').value;
-      const guests = Number(document.getElementById('guests').value || 0);
+      const guests = getGuestTotals();
       const coupon = document.getElementById('coupon').value.trim();
-      if (!checkIn || !checkOut || !guests) {
+      if (!checkIn || !checkOut || !guests.total) {
         availabilityStatus.textContent = 'Seleccioná fechas para verificar disponibilidad.';
         availabilityStatus.classList.remove('unavailable');
+        totalAmountEl.textContent = formatCurrency(0);
+        depositAmountEl.textContent = formatCurrency(0);
+        return;
+      }
+       if (guests.total > 4) {
+        availabilityStatus.textContent = 'El máximo permitido es 4 personas en total.';
+        availabilityStatus.classList.add('unavailable');
         totalAmountEl.textContent = formatCurrency(0);
         depositAmountEl.textContent = formatCurrency(0);
         return;
@@ -700,7 +745,7 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
       const available = isAvailable(checkIn, checkOut);
       availabilityStatus.textContent = available ? '¡Fechas disponibles!' : 'No hay disponibilidad para esas fechas.';
       availabilityStatus.classList.toggle('unavailable', !available);
-      const pricing = calculatePricing(checkIn, checkOut, guests, coupon);
+      const pricing = calculatePricing(checkIn, checkOut, guests.total, coupon);
       totalAmountEl.textContent = formatCurrency(pricing.total);
       depositAmountEl.textContent = formatCurrency(pricing.deposit);
     };
@@ -715,7 +760,7 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
       renderCalendar();
     });
 
-    ['checkIn', 'checkOut', 'guests', 'coupon'].forEach((id) => {
+    ['checkIn', 'checkOut', 'adults', 'minors', 'coupon'].forEach((id) => {
       document.getElementById(id).addEventListener('input', updateAvailability);
     });
 
@@ -727,10 +772,17 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
         alert('Las fechas seleccionadas no están disponibles.');
         return;
       }
+      const guests = getGuestTotals();
+      if (guests.total < 1 || guests.total > 4) {
+        alert('La reserva admite hasta 4 personas en total.');
+        return;
+      }
       const payload = {
         check_in: checkIn,
         check_out: checkOut,
-        guests: Number(document.getElementById('guests').value || 0),
+        guests: guests.total,
+        adults: guests.adults,
+        minors: guests.minors,
         coupon_code: document.getElementById('coupon').value.trim(),
         guest_name: document.getElementById('firstName').value.trim(),
         guest_last_name: document.getElementById('lastName').value.trim(),
@@ -738,6 +790,8 @@ if (isset($_GET['action']) || isset($_POST['action'])) {
         guest_phone: document.getElementById('phone').value.trim(),
         guest_email: document.getElementById('email').value.trim(),
         arrival: document.getElementById('arrival').value,
+        check_in_time: document.getElementById('checkInTime').value,
+        check_out_time: document.getElementById('checkOutTime').value,
         notes: document.getElementById('notes').value.trim()
       };
       try {
